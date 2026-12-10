@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Student Barcode System</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<script src="https://unpkg.com/html5-qrcode"></script>
+</head>
+<body>
+<header><div><span class="brand-mark">▥</span><div><h1>Student Barcode System</h1><p>Generate, scan and retrieve student & faculty records</p></div></div><span class="tag">UNIQUE CODE</span></header>
+<main>
+{% with messages = get_flashed_messages(with_categories=true) %}{% if messages %}{% for category,message in messages %}<div class="alert {{category}}">{{message}}</div>{% endfor %}{% endif %}{% endwith %}
+<section class="stats">
+<div class="stat"><span>REGISTERED PEOPLE</span><strong>{{ students|length }}</strong></div>
+<div class="stat"><span>TOTAL SCAN ATTEMPTS</span><strong>{{ scan_count }}</strong></div>
+<div class="stat"><span>BARCODE FORMAT</span><strong>CODE 128</strong></div>
+</section>
+<div class="grid">
+<section class="panel">
+<div class="section-heading"><div><h2>1. Import student / faculty Excel</h2><p>Upload .xlsx, .xls or .csv with USN (students) or Faculty ID / Staff ID (faculty).</p></div><span class="step">01</span></div>
+<form action="{{ url_for('upload_excel') }}" method="post" enctype="multipart/form-data">
+<label class="upload"><span>＋</span><b>Choose student file</b><small>Excel or CSV · Max 20 MB</small><input type="file" name="excel_file" accept=".xlsx,.xls,.csv" required></label>
+<button class="primary" type="submit">Import / Update Records</button>
+</form>
+<p class="hint">Supports CSE, IS, AIML, EC and Faculty records. Add a Person Type column (Student / Faculty) for clear classification. Existing IDs are updated, not duplicated.</p>
+</section>
+<section class="panel">
+<div class="section-heading"><div><h2>2. Generate barcode</h2><p>Each person gets a unique code (STU-... / FAC-...). The barcode contains only that code; scanning retrieves the full record.</p></div><span class="step">02</span></div>
+<form id="generateForm">
+<label for="generateUsn">USN / Faculty ID / Unique Code</label><div class="inline"><input id="generateUsn" placeholder="Enter USN, Faculty ID or STU-/FAC- code" required><button class="primary" type="submit">Generate</button></div>
+</form>
+<div id="barcodeResult" class="barcode-result empty">Your barcode will appear here.</div>
+<a class="secondary full" href="{{ url_for('download_all') }}">Download all student & faculty barcodes (ZIP)</a>
+</section>
+<section class="panel wide">
+<div class="section-heading"><div><h2>3. Scan barcode</h2><p>Use a USB barcode scanner (keyboard mode) or your device camera.</p></div><span class="step">03</span></div>
+<label for="scannerInput">USB scanner / manual unique code</label>
+<div class="inline"><input id="scannerInput" autocomplete="off" placeholder="Click here, then scan barcode or type unique code"><button id="manualScan" class="primary">Search</button></div>
+<div class="scan-actions"><button id="startCamera" class="secondary">Start camera scanner</button><button id="stopCamera" class="secondary" disabled>Stop camera</button></div>
+<div id="reader"></div>
+<div id="scanMessage" class="message" aria-live="polite">Ready to scan. Scan the barcode or enter a unique code.</div>
+<div id="studentCard" class="student-card hidden"></div>
+</section>
+<section class="panel wide">
+<div class="section-heading"><div><h2>Registered students and faculty</h2><p>Currently imported records: {{ students|length }}</p></div></div>
+{% if students %}
+<div class="table-wrap"><table><thead><tr><th>USN / Faculty ID</th><th>Type & details</th><th>Unique Code</th><th>Barcode</th></tr></thead><tbody>
+{% for usn,unique_code,person_type,details in students %}
+<tr><td><b>{{ usn }}</b></td><td><span class="detail-chip">{{ person_type }}</span>{% for key,value in details.items() %}{% if key|lower not in ['usn','university seat number','seat number','student usn'] %}<span class="detail-chip">{{ key }}: {{ value }}</span>{% endif %}{% endfor %}</td><td><b>{{ unique_code }}</b></td><td><a href="{{ url_for('barcode_image',usn=unique_code) }}" target="_blank">View PNG</a></td></tr>
+{% endfor %}
+</tbody></table></div>
+{% else %}<div class="empty-state">No records yet. Upload student and faculty Excel data to begin.</div>{% endif %}
+</section>
+</div>
+</main>
+<footer>Student Barcode System · Keep a backup of your original Excel file.</footer>
+<script>
+const $ = id => document.getElementById(id);
+async function lookup(usn, isScan=false) {
+  usn = (usn || "").trim().toUpperCase();
+  if (!usn) { showMessage("No barcode value received. Scan again or enter the USN manually.", false); return; }
+  showMessage("Checking student record…", true);
+  try {
+    const response = await fetch("/student/" + encodeURIComponent(usn));
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.message || "Record not found.");
+    renderStudent(data);
+    showMessage("Record found. Details loaded successfully.", true);
+    if (isScan) $("scannerInput").value = "";
+  } catch (err) {
+    $("studentCard").classList.add("hidden");
+    showMessage(err.message + " Please check the barcode and scan again.", false);
+    $("scannerInput").focus();
+  }
+}
+function showMessage(msg, ok) {
+  $("scanMessage").textContent = msg;
+  $("scanMessage").className = "message " + (ok ? "good" : "bad");
+}
+function renderStudent(data) {
+  const card = $("studentCard"); card.classList.remove("hidden");
+  card.innerHTML = "";
+  const title = document.createElement("h3"); title.textContent = data.person_type + " details"; card.appendChild(title);
+  const grid = document.createElement("div"); grid.className = "details-grid";
+  Object.entries(data.details).forEach(([key,value]) => {
+    const item = document.createElement("div"); item.className = "detail";
+    const label = document.createElement("span"); label.textContent = key;
+    const val = document.createElement("b"); val.textContent = value || "—";
+    item.append(label,val); grid.appendChild(item);
+  });
+  card.appendChild(grid);
+}
+$("generateForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const usn = $("generateUsn").value.trim().toUpperCase();
+  const response = await fetch("/student/" + encodeURIComponent(usn));
+  const data = await response.json();
+  const area = $("barcodeResult"); area.className = "barcode-result";
+  if (!response.ok) { area.textContent = data.message || "Student not found. Import Excel first."; return; }
+  area.innerHTML = "";
+  const heading = document.createElement("b"); heading.textContent = data.unique_code;
+  const img = document.createElement("img"); img.src = data.barcode_url; img.alt = "Barcode for " + usn;
+  const link = document.createElement("a"); link.href = data.barcode_url; link.download = data.unique_code + ".png"; link.textContent = "Download barcode PNG";
+  area.append(heading,img,link);
+});
+async function scanValue(value) {
+  const usn = (value || "").trim().replace(/[\r\n\t]/g, "").toUpperCase();
+  await lookup(usn, true);
+}
+$("manualScan").addEventListener("click", () => scanValue($("scannerInput").value));
+$("scannerInput").addEventListener("keydown", e => {
+  if (e.key === "Enter") { e.preventDefault(); scanValue(e.target.value); }
+});
+$("startCamera").addEventListener("click", async () => {
+  if (!window.Html5Qrcode) { showMessage("Camera scanner library did not load. Use a USB scanner or manual USN.", false); return; }
+  try {
+    window.qrScanner = new Html5Qrcode("reader");
+    await window.qrScanner.start({facingMode:"environment"}, {fps:10, qrbox:{width:280,height:130}, formatsToSupport:[Html5QrcodeSupportedFormats.CODE_128]}, decoded => {
+      window.qrScanner.pause(true); scanValue(decoded);
+      setTimeout(() => { try { window.qrScanner.resume(); } catch(e){} }, 1800);
+    });
+    $("startCamera").disabled = true; $("stopCamera").disabled = false;
+    showMessage("Camera is active. Hold the barcode inside the frame.", true);
+  } catch(err) { showMessage("Could not start camera: " + err + ". Allow camera permission or use USB scanner.", false); }
+});
+$("stopCamera").addEventListener("click", async () => {
+  if (window.qrScanner) { try { await window.qrScanner.stop(); window.qrScanner.clear(); } catch(e){} }
+  $("startCamera").disabled = false; $("stopCamera").disabled = true;
+});
+</script>
+</body></html>
